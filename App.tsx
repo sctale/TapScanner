@@ -27,6 +27,8 @@ export default function App() {
   const [tab, setTab] = useState<TabKey>('scan');
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [subOpen, setSubOpen] = useState({ documents: false, manage: false });
+  // 「保存后直达」：扫描页存完 → 切到文档 Tab 并直接打开这一份
+  const [pendingDoc, setPendingDoc] = useState<number | null>(null);
   const tabRef = useRef(tab);
   tabRef.current = tab;
   const subOpenRef = useRef(subOpen);
@@ -72,6 +74,10 @@ export default function App() {
   const onTabChange = useCallback((next: TabKey) => setTab(next), []);
   const goScan = useCallback(() => setTab('scan'), []);
   const onDetailOpen = useCallback((open: boolean) => setSubOpen((s) => ({ ...s, documents: open })), []);
+  const openSavedDocument = useCallback((id: number) => {
+    setPendingDoc(id);
+    setTab('documents');
+  }, []);
   const onManageSubOpen = useCallback((open: boolean) => setSubOpen((s) => ({ ...s, manage: open })), []);
 
   if (!ready) {
@@ -103,10 +109,16 @@ export default function App() {
         <StatusBar style={tab === 'scan' ? 'light' : 'dark'} />
         <View style={styles.screen}>
           <View style={[styles.page, tab !== 'scan' && styles.pageHidden]}>
-            <ScanScreen active={tab === 'scan'} />
+            <ScanScreen active={tab === 'scan'} onSavedDocument={openSavedDocument} />
           </View>
           <View style={[styles.page, tab !== 'documents' && styles.pageHidden]}>
-            <DocumentsScreen active={tab === 'documents'} onGoScan={goScan} onDetailOpen={onDetailOpen} />
+            <DocumentsScreen
+              active={tab === 'documents'}
+              onGoScan={goScan}
+              onDetailOpen={onDetailOpen}
+              openDocumentId={pendingDoc}
+              onOpenHandled={() => setPendingDoc(null)}
+            />
           </View>
           <View style={[styles.page, tab !== 'manage' && styles.pageHidden]}>
             <ManageScreen active={tab === 'manage'} onSubOpenChange={onManageSubOpen} />

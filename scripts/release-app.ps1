@@ -234,8 +234,11 @@ try {
     $extraAbis = @($libNames | ForEach-Object { ($_ -split '/')[1] } | Sort-Object -Unique |
                    Where-Object { $wantAbis -notlike "*$_*" })
     if ($extraAbis.Count -gt 0) { Fail "APK 混进了多余 ABI：$($extraAbis -join ', ')（包会白大几十 MB）" }
-    $barcode = @($libNames | Where-Object { $_ -like '*barcode*' -or $_ -like '*mlkit*' })
+    # 扫码库（barhopper）不要；但 ML Kit 的 OCR 流水线（libmlkit_google_ocr_pipeline.so）是 v0.3.0 起必须有的
+    $barcode = @($libNames | Where-Object { $_ -like '*barcode*' -or $_ -like '*barhopper*' })
     if ($barcode.Count -gt 0) { Fail "APK 里出现了不需要的扫码原生库：$($barcode -join ', ')" }
+    $ocrArm64 = @($libNames | Where-Object { $_ -eq 'lib/arm64-v8a/libmlkit_google_ocr_pipeline.so' }).Count
+    if ($ocrArm64 -ne 1) { Fail "APK 里没有 lib/arm64-v8a/libmlkit_google_ocr_pipeline.so —— 端侧 OCR 没进包" }
   } finally { $zip.Dispose() }
 
   # ---------- 8. apksigner 校验签名者（禁止 debug 签名的 release 包） ----------

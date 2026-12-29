@@ -25,6 +25,14 @@ const {
 const OPENCV_COORD = 'org.opencv:opencv:4.13.0';
 const OPENCV_DEPENDENCY = `    implementation("${OPENCV_COORD}") // TapScanner: 智能高清（OpenCV 官方 Maven Central AAR，无需 NDK 编译）`;
 
+/**
+ * 端侧 OCR（v0.3.0）：ML Kit 中文文字识别（模型内置在包里，离线、不上传）。
+ * 选 bundled 版而不是 play-services 版：后者要等 Google Play 服务下载模型，
+ * 而本 App 的承诺是「无网络也能用」。
+ */
+const MLKIT_OCR_COORD = 'com.google.mlkit:text-recognition-chinese:16.0.1';
+const MLKIT_OCR_DEPENDENCY = `    implementation("${MLKIT_OCR_COORD}") // TapScanner: 端侧文字识别（中文/拉丁，模型内置离线）`;
+
 /** 记录「本插件注入过哪些 .kt」的清单文件名，放在原生包目录下 */
 const INJECTED_MANIFEST = '.scanner-injected.json';
 
@@ -153,6 +161,16 @@ function withScannerGradleDependency(config) {
         `OpenCV 依赖（${OPENCV_COORD}）`
       );
       console.log(`[withScannerModule] 已注入依赖 ${OPENCV_COORD}`);
+    }
+    if (!contents.includes(MLKIT_OCR_COORD)) {
+      contents = MUST(
+        contents,
+        contents,
+        /(dependencies \{)(\r?\n)/,
+        `$1$2${MLKIT_OCR_DEPENDENCY}$2`,
+        `ML Kit OCR 依赖（${MLKIT_OCR_COORD}）`
+      );
+      console.log(`[withScannerModule] 已注入依赖 ${MLKIT_OCR_COORD}`);
     }
     cfg.modResults.contents = contents;
     return cfg;

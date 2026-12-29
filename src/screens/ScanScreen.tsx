@@ -36,6 +36,7 @@ import {
 import {
   analyzeRaw,
   importSource,
+  recognizePageText,
   renderCapture,
   savePagesAsDocument,
   type RawCapture,
@@ -74,6 +75,8 @@ interface SessionPage {
   quad: QuadPoint[] | null;
   /** 旋正角度（成品顺时针转角）。四角仍按原图坐标系，转的是裁好的那一页 */
   rotation: number;
+  /** 端侧 OCR 文字（出图后异步识别，可缺省） */
+  text?: string;
   /** 重跑计数：只有 token 仍是最新的那次结果才允许写回，连点档位不会被旧结果盖掉 */
   token: number;
   error?: { step: string; message: string };
@@ -105,7 +108,14 @@ const STEP_LABEL: Record<string, string> = {
  *   - **审核页两态**：默认只给「成品 + 页条 + 继续拍/保存」，调整项（四角 / 这组切边 / 重跑 /
  *     检测详情）收进一个展开区，不再一屏堆 9 组内容（audit-31/17/12）。
  */
-export default function ScanScreen({ active = true }: { active?: boolean }) {
+export default function ScanScreen({
+  active = true,
+  onSavedDocument,
+}: {
+  active?: boolean;
+  /** 保存成功后的跳转：App 把 Tab 切到「文档」并直接打开这一份（以前存完就回相机，用户得自己去找） */
+  onSavedDocument?: (documentId: number) => void;
+}) {
   const insets = useSafeAreaInsets();
   const settings = useAppSettings();
   const cameraRef = useRef<CameraRef>(null);
@@ -216,7 +226,19 @@ export default function ScanScreen({ active = true }: { active?: boolean }) {
             quad: render.quad,
             rotation: render.rotation,
             error: undefined,
+            // 重跑/旋转后旧的文字已经不对应新成品，先清空等重新识别
+            text: next.token === 0 ? next.text : undefined,
           });
+          // OCR 在出图之后异步跑（1~3 秒）：不让用户等它才能看到成品。
+          // 结果按 token 校验后回填 —— 重跑/旋转期间旧文字不能盖在新页上。
+          const ocrToken = token;
+          void (async () => {
+            const src = render.result.previewPath || render.result.outPath;
+            const text = await recognizePageText(src);
+            if (!text) return;
+            if (pagesRef.current.find((p) => p.id === next.id)?.token !== ocrToken) return;
+            patch(next.id, { text });
+          })();
         } catch (error) {
           const step = next.capture ? 'process' : 'relocate';
           patch(next.id, {
@@ -445,7 +467,9 @@ export default function ScanScreen({ active = true }: { active?: boolean }) {
 
   const finish = useCallback(
     async (title: string) => {
-      const renders = pages.map((p) => p.render).filter((r): r is RenderedPage => Boolean(r));
+      const renders = pages
+        .map((p): RenderedPage | null => (p.render ? { ...p.render, text: p.text ?? '' } : null))
+        .filter((r): r is RenderedPage => r !== null);
       if (renders.length === 0 || renders.length !== pages.length) {
         showToast('还有页面没处理完，稍等一下', 'info');
         return;
@@ -458,6 +482,8 @@ export default function ScanScreen({ active = true }: { active?: boolean }) {
         showToast(`已保存「${saved.title}」${saved.pageCount} 页`, 'success');
         setAskName(false);
         discardAll();
+        // 存完立刻打开这份文档：用户不用再切 Tab 去找刚扫的东西
+        onSavedDocument?.(saved.id);
       } catch (error) {
         setFailure(recordFailure('save', error, { pages: renders.length }));
         showToast(scannerErrorMessage(scannerErrorCode(error), (error as Error)?.message), 'error', 4500);
@@ -465,7 +491,7 @@ export default function ScanScreen({ active = true }: { active?: boolean }) {
         setSaving(false);
       }
     },
-    [discardAll, pages],
+    [discardAll, pages, onSavedDocument],
   );
 
   /** 取景层那句话：连拍时用户唯一需要的状态 */

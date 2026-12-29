@@ -5,6 +5,7 @@ import {
   FlatList,
   Image,
   Pressable,
+  Share,
   StyleSheet,
   Text,
   TextInput,
@@ -23,19 +24,26 @@ import {
   softDeleteDocument,
   swapPagePositions,
   updatePageRender,
+  updatePageText,
 } from '../database/scannerDB';
 import { fileUri } from '../utils/scanFiles';
 import { exportDocumentPdf, safeFileName, shareFile, sharePageJpg } from '../utils/exportActions';
-import { rerenderPage } from '../utils/scanPipeline';
+import { recognizePageText, rerenderPage } from '../utils/scanPipeline';
 import { loadSettings } from '../utils/appSettings';
 import { resolveRenderOptions } from '../utils/renderOptions';
-import { normalizeRotation, scannerErrorCode, scannerErrorMessage } from '../native/ScannerNative';
+import {
+  analyzeImage,
+  normalizeRotation,
+  scannerErrorCode,
+  scannerErrorMessage,
+} from '../native/ScannerNative';
+import CornerAdjust from '../components/CornerAdjust';
 import Toast, { showToast } from '../components/Toast';
 import { useBackHandler } from '../hooks/useBackHandler';
 import Modal from '../components/Modal';
 import Menu, { type MenuAction } from '../components/Menu';
 import FilterChips from '../components/FilterChips';
-import type { DocumentRecord, PageRecord, ScanMode } from '../types';
+import type { DocumentRecord, PageRecord, QuadPoint, ScanMode } from '../types';
 
 interface Props {
   documentId: number;
@@ -60,6 +68,9 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
   const [draftTitle, setDraftTitle] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [menuPage, setMenuPage] = useState<PageRecord | null>(null);
+  // 「重新裁剪」：原图尺寸 + 初始四角（从 raw 再分析一次得到，历史页的 quad 可能不全）
+  const [cropPage, setCropPage] = useState<PageRecord | null>(null);
+  const [cropInfo, setCropInfo] = useState<{ width: number; height: number; quad: QuadPoint[] } | null>(null);
 
   const reload = useCallback(async () => {
     try {
@@ -110,7 +121,7 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
           height: result.height,
         });
         await reload();
-        showToast(`第 ${page.position + 1} 页已换成${mode === 'hd' ? '智能高清' : '新档位'}`, 'success');
+        showToast(`第 ${page.position + 1} 页已换成${MODE_LABEL[mode]}`, 'success');
       } catch (error) {
         showToast(scannerErrorMessage(scannerErrorCode(error), (error as Error)?.message), 'error');
       } finally {
@@ -311,10 +322,105 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
     [document, reload],
   );
 
+  /** 端侧 OCR：识别（或重新识别）这一页的文字。结果写回 pages.text，搜索才搜得到 */
+  const recognizeFor = useCallback(
+    async (page: PageRecord) => {
+      setBusy(true);
+      try {
+        const text = await recognizePageText(page.outPath);
+        await updatePageText(page.id, text);
+        await reload();
+        showToast(text ? `识别到 ${text.length} 个字符` : '这一页没有识别到文字', text ? 'success' : 'info');
+      } catch (error) {
+        showToast(scannerErrorMessage(scannerErrorCode(error), (error as Error)?.message), 'error');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [reload],
+  );
+
+  /**
+   * 重新裁剪：进四角调整页。图像尺寸/初始四角从 raw 现场分析一次 ——
+   * 老文档的 quad 可能没存全，而 CornerAdjust 要靠 raw 的真实宽高把归一化坐标摆对。
+   */
+  const openCrop = useCallback(async (page: PageRecord) => {
+    setBusy(true);
+    try {
+      const info = await analyzeImage(page.rawPath);
+      setCropInfo({
+        width: info.width,
+        height: info.height,
+        quad: page.quad && page.quad.length === 4 ? page.quad : info.quad,
+      });
+      setCropPage(page);
+    } catch (error) {
+      showToast(scannerErrorMessage(scannerErrorCode(error), (error as Error)?.message), 'error');
+    } finally {
+      setBusy(false);
+    }
+  }, []);
+
+  const confirmCrop = useCallback(
+    async (quad: QuadPoint[]) => {
+      const page = cropPage;
+      if (!page || !document) return;
+      setCropPage(null);
+      setCropInfo(null);
+      setBusy(true);
+      try {
+        const settings = await loadSettings();
+        const { result, quad: usedQuad } = await rerenderPage({
+          docUuid: document.uuid,
+          pageUuid: page.uuid,
+          rawPath: page.rawPath,
+          mode: page.mode,
+          quad,
+          options: resolveRenderOptions(settings),
+          rotation: page.rotation,
+        });
+        await updatePageRender(page.id, {
+          mode: page.mode,
+          outPath: result.outPath,
+          thumbPath: result.thumbPath,
+          quad: usedQuad,
+          rotation: page.rotation,
+          metrics: result.metricsAfter,
+          stages: result.stages,
+          width: result.width,
+          height: result.height,
+        });
+        await reload();
+        // 四角变了、文字大概率也变了：顺手重识别，不让搜索命中旧内容
+        const text = await recognizePageText(result.outPath);
+        await updatePageText(page.id, text);
+        await reload();
+        showToast('已按新的四角重新出图', 'success');
+      } catch (error) {
+        showToast(scannerErrorMessage(scannerErrorCode(error), (error as Error)?.message), 'error');
+      } finally {
+        setBusy(false);
+      }
+    },
+    [cropPage, document, reload],
+  );
+
   const pageMenu = useMemo<MenuAction[]>(() => {
     if (!menuPage) return [];
     const page = menuPage;
     return [
+      {
+        key: 'crop',
+        label: '调整四角（重新裁剪）',
+        hint: '原图不动，按新四角重新出图',
+        onPress: () => void openCrop(page),
+      },
+      {
+        key: 'ocr',
+        label: page.text ? '重新识别文字' : '识别这一页文字',
+        hint: page.text ? `已有 ${page.text.length} 个字符` : '离线识别，可搜索可复制',
+        onPress: () => void recognizeFor(page),
+      },
       {
         key: 'rerun',
         label: '按当前设置重跑这一页',
@@ -360,7 +466,17 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
         onPress: () => void removePage(page),
       },
     ];
-  }, [menuPage, moveToEdge, pages.length, removePage, rerunCurrent, rotatePage, splitToNewDocument]);
+  }, [
+    menuPage,
+    moveToEdge,
+    openCrop,
+    pages.length,
+    recognizeFor,
+    removePage,
+    rerunCurrent,
+    rotatePage,
+    splitToNewDocument,
+  ]);
 
   const doExportPdf = useCallback(async () => {
     if (!document) return;
@@ -444,6 +560,25 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
     return (
       <View style={styles.center}>
         <ActivityIndicator color={COLORS.accent} />
+      </View>
+    );
+  }
+
+  // 重新裁剪：全屏四角调整（和扫描页同一个组件，坐标换算只有一份实现）
+  if (cropPage && cropInfo) {
+    return (
+      <View style={styles.container}>
+        <CornerAdjust
+          path={cropPage.rawPath}
+          imageWidth={cropInfo.width}
+          imageHeight={cropInfo.height}
+          initialQuad={cropInfo.quad}
+          onConfirm={(quad) => void confirmCrop(quad)}
+          onCancel={() => {
+            setCropPage(null);
+            setCropInfo(null);
+          }}
+        />
       </View>
     );
   }
@@ -553,6 +688,48 @@ export default function DocDetailScreen({ documentId, onBack, onDeleted }: Props
           </View>
         }
       />
+
+      {selected ? (
+        <View style={styles.textCard}>
+          <View style={styles.textCardHead}>
+            <Text style={styles.textCardTitle}>本页文字</Text>
+            {selected.text ? (
+              <>
+                <Pressable
+                  onPress={() => void Share.share({ message: selected.text })}
+                  hitSlop={TOUCH.slop}
+                  accessibilityRole="button"
+                  accessibilityLabel="分享这一页的文字"
+                >
+                  <Text style={styles.textLink}>分享</Text>
+                </Pressable>
+                <Pressable
+                  onPress={() => void recognizeFor(selected)}
+                  disabled={busy}
+                  hitSlop={TOUCH.slop}
+                  accessibilityRole="button"
+                  accessibilityLabel="重新识别文字"
+                >
+                  <Text style={styles.textLink}>重识别</Text>
+                </Pressable>
+              </>
+            ) : (
+              <Pressable
+                onPress={() => void recognizeFor(selected)}
+                disabled={busy}
+                hitSlop={TOUCH.slop}
+                accessibilityRole="button"
+                accessibilityLabel="识别这一页的文字"
+              >
+                <Text style={styles.textLink}>{busy ? '识别中…' : '识别文字'}</Text>
+              </Pressable>
+            )}
+          </View>
+          <Text style={styles.textBody} selectable={!!selected.text} numberOfLines={5}>
+            {selected.text || '还没有识别。点「识别文字」，离线把这页读成可搜索、可复制的文本。'}
+          </Text>
+        </View>
+      ) : null}
 
       <View style={styles.footer}>
         {document.pdfPath ? (
@@ -686,6 +863,28 @@ const styles = StyleSheet.create({
   rowBody: { flex: 1, justifyContent: 'center', gap: 3 },
   rowTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.text },
   rowMeta: { fontSize: FONT_SIZE.xs, color: COLORS.textTertiary },
+  textCard: {
+    marginHorizontal: SPACING.md,
+    marginBottom: SPACING.sm,
+    padding: SPACING.sm,
+    ...CARD,
+    gap: 4,
+  },
+  textCardHead: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: SPACING.md,
+  },
+  textCardTitle: { fontSize: FONT_SIZE.sm, fontWeight: '700', color: COLORS.text, flex: 1 },
+  textLink: {
+    fontSize: FONT_SIZE.sm,
+    fontWeight: '600',
+    color: COLORS.accentDark,
+    minHeight: TOUCH.min,
+    paddingVertical: 12,
+  },
+  textBody: { fontSize: FONT_SIZE.sm, color: COLORS.textSecondary, lineHeight: 20 },
   rowActions: { flexDirection: 'row', gap: SPACING.sm, marginTop: 2 },
   miniBtn: {
     paddingHorizontal: 10,

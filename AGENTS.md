@@ -200,7 +200,7 @@ expo-file-system v56 把传给 `new File(...)` 的字符串**按 URI 解析**，
 
 1. **实时取景边框（v0.2）**：VisionCamera v5 帧处理器要 Nitro spec + nitrogen codegen，是独立一轮风险；现在的替代是「拍完自动检测 + 手动四角」。
 2. 文档详情页的「重拍某一页」（当前只能删了重扫整份）。
-3. OCR（`com.google.mlkit:text-recognition-chinese:16.0.1` 已在 Google Maven 上确认可用，未接入）。
+3. ~~OCR~~ 已接入（v0.3.0）：`Ocr.kt` + ML Kit 中文离线模型，`pages.text`，全文搜索；下一步可做「可搜索 PDF 文本层」。
 4. 图标仍是 TapLedger 占位图，需要生成 TapScanner 自己的（`scripts/generate-icons.ps1`）。
 5. QA 台跑批（6 张固定样张 × 5 档 → `qa-out/` 指标表）尚未落地，`tools/scan-sample/` 目录是空的。
 

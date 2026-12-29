@@ -73,6 +73,7 @@ export async function initDatabase(): Promise<void> {
       width INTEGER NOT NULL DEFAULT 0,
       height INTEGER NOT NULL DEFAULT 0,
       rotation INTEGER NOT NULL DEFAULT 0,
+      text TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
       updated_at INTEGER NOT NULL DEFAULT 0
     );
@@ -104,6 +105,9 @@ export async function initDatabase(): Promise<void> {
     'rotation',
     'ALTER TABLE pages ADD COLUMN rotation INTEGER NOT NULL DEFAULT 0',
   );
+  // 端侧 OCR（v0.3.0）：每页识别出的文字，用于全文搜索与「复制文字」。
+  // 老库补列默认空串 —— 历史页的文字视图里会显示「识别这一页文字」按钮，点了再补。
+  await ensureColumn(database, 'pages', 'text', "ALTER TABLE pages ADD COLUMN text TEXT NOT NULL DEFAULT ''");
   await database.execAsync('CREATE INDEX IF NOT EXISTS idx_documents_deleted ON documents(deleted_at);');
 }
 
@@ -189,8 +193,13 @@ export async function listDocuments(options: ListDocumentsOptions = {}): Promise
   const sort = SORT_SQL[options.sort ?? 'updated'] ?? SORT_SQL.updated;
   const like = (options.query ?? '').trim();
   const where = options.trashed ? 'd.deleted_at > 0' : 'd.deleted_at = 0';
-  const clause = like.length > 0 ? where + ' AND d.title LIKE ?' : where;
-  const args = like.length > 0 ? ['%' + like + '%'] : [];
+  // 搜索覆盖标题 + 页内文字（v0.3.0 OCR 之后，扫进来的内容也能搜到）
+  const clause =
+    like.length > 0
+      ? where +
+        ' AND (d.title LIKE ? OR EXISTS (SELECT 1 FROM pages p2 WHERE p2.document_id = d.id AND p2.text LIKE ?))'
+      : where;
+  const args = like.length > 0 ? ['%' + like + '%', '%' + like + '%'] : [];
   const rows = await database.getAllAsync<DocumentRow>(
     `SELECT d.*,
             (SELECT COUNT(*) FROM pages p WHERE p.document_id = d.id) AS page_count,
@@ -329,6 +338,7 @@ interface PageRow {
   width: number;
   height: number;
   rotation?: number | null;
+  text?: string | null;
   created_at: number;
   updated_at: number;
 }
@@ -359,6 +369,7 @@ function toPage(row: PageRow): PageRecord {
     width: row.width,
     height: row.height,
     rotation: Number(row.rotation ?? 0) || 0,
+    text: row.text ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -373,6 +384,8 @@ export interface NewPage {
   quad: QuadPoint[] | null;
   /** 旋正角度，缺省 0 */
   rotation?: number;
+  /** 端侧 OCR 文字，缺省空串 */
+  text?: string;
   metrics: PageRecord['metrics'];
   stages: PageRecord['stages'];
   width: number;
@@ -389,8 +402,8 @@ export async function appendPage(page: NewPage): Promise<PageRecord> {
   const position = row?.next ?? 0;
   const uuid = genUuid();
   const result = await database.runAsync(
-    `INSERT INTO pages (uuid, document_id, position, raw_path, out_path, thumb_path, mode, quad, metrics, stages, width, height, rotation, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO pages (uuid, document_id, position, raw_path, out_path, thumb_path, mode, quad, metrics, stages, width, height, rotation, text, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [
       uuid,
       page.documentId,
@@ -405,6 +418,7 @@ export async function appendPage(page: NewPage): Promise<PageRecord> {
       page.width,
       page.height,
       page.rotation ?? 0,
+      page.text ?? '',
       now,
       now,
     ],
@@ -421,6 +435,7 @@ export async function appendPage(page: NewPage): Promise<PageRecord> {
     mode: page.mode,
     quad: page.quad,
     rotation: page.rotation ?? 0,
+    text: page.text ?? '',
     metrics: page.metrics,
     stages: page.stages,
     width: page.width,
@@ -437,6 +452,12 @@ export async function listPages(documentId: number): Promise<PageRecord[]> {
     [documentId],
   );
   return rows.map(toPage);
+}
+
+/** 写入一页的 OCR 文字（识别是异步的，完成后回填；失败保持空串） */
+export async function updatePageText(id: number, text: string): Promise<void> {
+  const database = await getDB();
+  await database.runAsync('UPDATE pages SET text = ?, updated_at = ? WHERE id = ?', [text, Date.now(), id]);
 }
 
 /** 换滤镜：重跑原生后会带着新的 out/quad/metrics 回到这里 */

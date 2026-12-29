@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import type { AnalyzeResult, ProbeResult, ReadyInfo, ScanMode, QuadPoint } from '../types';
+import type { AnalyzeResult, ProbeResult, ReadyInfo, RecognizeResult, ScanMode, QuadPoint } from '../types';
 
 /**
  * 原生扫描模块的类型化入口（与 native/android/ScannerModule.kt 一一对应）。
@@ -27,6 +27,8 @@ export interface ScannerNativeModule {
     jpegQuality: number,
     rotation: number,
   ): Promise<import('../types').ProcessResult>;
+  /** 端侧 OCR：识别成品页文字（中文/拉丁，ML Kit 离线模型）；失败 reject */
+  recognize(path: string): Promise<RecognizeResult>;
   /** 图像层最小探针（诊断用） */
   probe(path: string, outPath: string, maxSide: number): Promise<ProbeResult>;
 }
@@ -125,4 +127,12 @@ export function normalizeRotation(rotation: number | undefined): number {
 
 export function probeImage(path: string, outPath: string, maxSide = 1200): Promise<ProbeResult> {
   return requireModule().probe(path, outPath, maxSide);
+}
+
+/**
+ * 端侧 OCR（离线 ML Kit）。识别的是成品页（切边/提白之后），不是原始照片。
+ * 调用方必须自己兜底：识别失败只是「这页没有文字」，不该让出图/保存失败。
+ */
+export function recognizeText(path: string): Promise<RecognizeResult> {
+  return requireModule().recognize(path);
 }

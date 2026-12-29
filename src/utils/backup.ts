@@ -127,6 +127,9 @@ export async function importBackupJson(): Promise<ImportResult> {
         mode: page.mode as ScanMode,
         quad:
           Array.isArray(page.quad) && page.quad.length === 4 ? (page.quad as QuadPoint[]) : FULL_FRAME_QUAD,
+        // v0.3.0 修：导入时漏了 rotation（旋正方向会丢），补上；文字也一起带回来
+        rotation: typeof page.rotation === 'number' ? page.rotation : 0,
+        text: typeof page.text === 'string' ? page.text : '',
         metrics: page.metrics,
         stages: page.stages,
         width: page.width,

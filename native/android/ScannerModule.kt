@@ -56,6 +56,12 @@ class ScannerModule(reactContext: ReactApplicationContext) :
 
   private val executor = Executors.newSingleThreadExecutor()
 
+  /**
+   * OCR 单独一条线程：识别一张满页文档要 1~3 秒，和出图共用一条队列会把
+   * 「下一张的切边/增强」堵在识别后面 —— 用户会看到后续页一直转圈。
+   */
+  private val ocrExecutor = Executors.newSingleThreadExecutor()
+
   override fun getName(): String = NAME
 
   // ---------- 对外方法 ----------
@@ -294,6 +300,29 @@ class ScannerModule(reactContext: ReactApplicationContext) :
         beforeSmall?.release()
         beforeGray?.release()
         full?.release()
+      }
+    }
+  }
+
+  /**
+   * 端侧文字识别（ML Kit，离线）。识别成品页里的文字，返回纯文本。
+   *
+   * 和「智能高清」不是一条链：识别失败只是这页没有文字，出图与保存不受影响。
+   */
+  @ReactMethod
+  fun recognize(path: String, promise: Promise) {
+    ocrExecutor.execute {
+      try {
+        val started = System.currentTimeMillis()
+        val text = Ocr.recognize(reactApplicationContext, path)
+        val out = Arguments.createMap()
+        out.putString("text", text)
+        out.putDouble("elapsedMs", (System.currentTimeMillis() - started).toDouble())
+        promise.resolve(out)
+      } catch (e: PipelineError) {
+        promise.reject(e.code, e.message)
+      } catch (t: Throwable) {
+        promise.reject(ScanErrors.NATIVE, "文字识别失败：${t.message ?: t.javaClass.simpleName}")
       }
     }
   }

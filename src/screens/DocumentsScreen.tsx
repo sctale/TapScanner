@@ -32,6 +32,9 @@ interface Props {
   onGoScan: () => void;
   /** 打开详情页 = 这个 Tab 有了二级页：App 要因此隐藏 TabBar 并把返回键让给这一层（audit-19） */
   onDetailOpen: (open: boolean) => void;
+  /** 刚保存完要直接打开哪一份（扫描页保存后调用；消费掉即回调 onOpenHandled） */
+  openDocumentId?: number | null;
+  onOpenHandled?: () => void;
 }
 
 const SORTS: { key: DocumentSort; label: string }[] = [
@@ -50,11 +53,24 @@ const SORTS: { key: DocumentSort; label: string }[] = [
  *   - 加了标题搜索与排序切换（audit-30）：以前 SQL 里写死 starred + 更新时间，
  *     文档一多就只能靠肉眼翻两列网格。
  */
-export default function DocumentsScreen({ active, onGoScan, onDetailOpen }: Props) {
+export default function DocumentsScreen({
+  active,
+  onGoScan,
+  onDetailOpen,
+  openDocumentId,
+  onOpenHandled,
+}: Props) {
   const insets = useSafeAreaInsets();
   const [documents, setDocuments] = useState<DocumentRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [openId, setOpenId] = useState<number | null>(null);
+
+  // 「保存后直达」：扫描页存完把文档 id 交给这里，直接打开详情
+  useEffect(() => {
+    if (openDocumentId == null) return;
+    setOpenId(openDocumentId);
+    onOpenHandled?.();
+  }, [openDocumentId, onOpenHandled]);
   const [query, setQuery] = useState('');
   const [sort, setSort] = useState<DocumentSort>('updated');
   const [menuDoc, setMenuDoc] = useState<DocumentRecord | null>(null);
@@ -161,9 +177,9 @@ export default function DocumentsScreen({ active, onGoScan, onDetailOpen }: Prop
           style={styles.search}
           value={query}
           onChangeText={setQuery}
-          placeholder="搜文档名"
+          placeholder="搜标题或内容"
           placeholderTextColor={COLORS.textTertiary}
-          accessibilityLabel="搜索文档名"
+          accessibilityLabel="搜索文档标题或页内文字"
           returnKeyType="search"
         />
         <Pressable
@@ -188,7 +204,7 @@ export default function DocumentsScreen({ active, onGoScan, onDetailOpen }: Prop
       ) : documents.length === 0 ? (
         <View style={styles.empty}>
           <Text style={styles.emptyText}>
-            {query ? `没有名字含「${query}」的文档` : '还没有扫描的文档 ✨'}
+            {query ? `没有标题或内容含「${query}」的文档` : '还没有扫描的文档 ✨'}
           </Text>
           <Text style={styles.emptySub}>
             {query ? '换个词试试，或去扫描页拍一份。' : '拍一张纸，自动切边 + 摊平光照，存成一份文档。'}

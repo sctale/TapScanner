@@ -85,6 +85,12 @@ export interface ProcessResult {
   curvature: number;
 }
 
+/** recognize()：端侧 OCR（ML Kit）结果；识别不到时 text 为空串 */
+export interface RecognizeResult {
+  text: string;
+  elapsedMs: number;
+}
+
 export interface ProbeResult {
   outPath: string;
   width: number;
@@ -131,6 +137,8 @@ export interface PageRecord {
   quad: QuadPoint[] | null;
   /** 旋正：成品相对原图顺时针转的角度（0/90/180/270）；四角仍按原图坐标系存 */
   rotation: number;
+  /** 端侧 OCR 识别出的文字（空串 = 还没识别 / 什么都没识别到） */
+  text: string;
   metrics: ImageMetrics | null;
   stages: StageTimings | null;
   width: number;

@@ -1,5 +1,11 @@
 import { genUuid } from '../constants';
-import { analyzeImage, normalizeRotation, processPage, ScannerUnavailable } from '../native/ScannerNative';
+import {
+  analyzeImage,
+  normalizeRotation,
+  processPage,
+  recognizeText,
+  ScannerUnavailable,
+} from '../native/ScannerNative';
 import {
   documentDir,
   ensureDirectory,
@@ -47,6 +53,8 @@ export interface RenderedPage {
   quad: QuadPoint[];
   /** 旋正角度（成品图相对原图的顺时针转角），跟着这一页一起落库 */
   rotation: number;
+  /** 端侧 OCR 文字（异步补上；缺省空串） */
+  text?: string;
 }
 
 export type { ResolvedRenderOptions };
@@ -164,6 +172,21 @@ export async function rerenderPage(input: {
   return { result, quad: result.usedQuad, rotation };
 }
 
+/**
+ * 端侧 OCR：识别一页成品里的文字。
+ *
+ * 它**永远不抛**（失败就是空串）—— OCR 是加分项，不能让「这张图没读出字」
+ * 把整个出图/保存流程带崩；界面在 text 为空时只是不显示文字区。
+ */
+export async function recognizePageText(path: string): Promise<string> {
+  try {
+    const res = await recognizeText(path);
+    return res?.text ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /** 多页一起归档（一次拍完再存，符合「拍 → 看 → 存」的实际用法） */
 export async function savePagesAsDocument(
   docUuid: string,
@@ -183,6 +206,7 @@ export async function savePagesAsDocument(
       mode: page.mode,
       quad: page.quad,
       rotation: page.rotation,
+      text: page.text ?? '',
       metrics: page.result.metricsAfter,
       stages: page.result.stages,
       width: page.result.width,
