@@ -22,6 +22,7 @@ import {
   MAX_FONT_MULTIPLIER,
   RADIUS,
   SPACING,
+  SCAN_MODES,
   TOUCH,
   findMode,
   genUuid,
@@ -30,6 +31,7 @@ import {
   analyzeImage,
   isEngineReady,
   normalizeRotation,
+  processPage,
   scannerErrorCode,
   scannerErrorMessage,
 } from '../native/ScannerNative';
@@ -45,11 +47,11 @@ import {
 import { effectiveAutoCrop, resolveRenderOptions } from '../utils/renderOptions';
 import { clearFailure, recordFailure, type FailureRecord } from '../utils/diagnostics';
 import { cropLabel, defaultTitle, pickInitialMode, sharpnessLabel } from '../utils/modeSelection';
-import { displayPathFor, fileUri } from '../utils/scanFiles';
+import { displayPathFor, fileUri, modeThumbFile } from '../utils/scanFiles';
+import { nativePath } from '../utils/filePaths';
 import { useAppSettings } from '../hooks/useAppSettings';
 import { useBackHandler } from '../hooks/useBackHandler';
 import CornerAdjust from '../components/CornerAdjust';
-import FilterChips from '../components/FilterChips';
 import Modal from '../components/Modal';
 import { showToast } from '../components/Toast';
 import type { QuadPoint, ScanMode } from '../types';
@@ -77,6 +79,8 @@ interface SessionPage {
   rotation: number;
   /** 端侧 OCR 文字（出图后异步识别，可缺省） */
   text?: string;
+  /** 这一页是「单张拍的/导的」→ 出图后自动进裁剪确认（扫描全能王那套：拍完先确认四角） */
+  autoConfirm?: boolean;
   /** 重跑计数：只有 token 仍是最新的那次结果才允许写回，连点档位不会被旧结果盖掉 */
   token: number;
   error?: { step: string; message: string };
@@ -127,6 +131,15 @@ export default function ScanScreen({
   const [pages, setPages] = useState<SessionPage[]>([]);
   const [index, setIndex] = useState(0);
   const [stage, setStage] = useState<Stage>('camera');
+  /** stage 的 ref 镜像：pump 在异步回调里要读「现在还在不在取景器」才知道要不要自动进裁剪 */
+  const stageRef = useRef<Stage>(stage);
+  stageRef.current = stage;
+  /** 这次 crop 是从拍完自动进来的（取消回相机），还是从「调整」点进来的（取消回效果页） */
+  const cropEntryRef = useRef<'capture' | 'review'>('capture');
+  /** 效果页底部的档位缩略图缓存（ref 镜像给异步循环读，state 驱动渲染） */
+  const [modeThumbs, setModeThumbs] = useState<Record<string, string>>({});
+  const modeThumbsRef = useRef<Record<string, string>>({});
+  const modeThumbsBusy = useRef<Set<string>>(new Set());
   /** 本组会话的自动切边（null = 跟随全局设置）。会话级不写库 —— 与全局的语义分开（audit-15） */
   const [sessionAutoCrop, setSessionAutoCrop] = useState<boolean | null>(null);
   const [shooting, setShooting] = useState(false);
@@ -229,6 +242,15 @@ export default function ScanScreen({
             // 重跑/旋转后旧的文字已经不对应新成品，先清空等重新识别
             text: next.token === 0 ? next.text : undefined,
           });
+          // 扫描全能王那套机制的第一步：拍完先确认四角，而不是直接把结果当成品。
+          // 只在「单张拍/单张导入」且人还在取景器时自动进；批量导入不抢界面。
+          if (next.autoConfirm && stageRef.current === 'camera') {
+            const at = pagesRef.current.findIndex((p) => p.id === next.id);
+            if (at >= 0) setIndex(at);
+            cropEntryRef.current = 'capture';
+            patch(next.id, { autoConfirm: false });
+            setStage('crop');
+          }
           // OCR 在出图之后异步跑（1~3 秒）：不让用户等它才能看到成品。
           // 结果按 token 校验后回填 —— 重跑/旋转期间旧文字不能盖在新页上。
           const ocrToken = token;
@@ -258,6 +280,48 @@ export default function ScanScreen({
     if (pendingCount > 0 && !runningRef.current) void pump();
   }, [pages, pendingCount, pump]);
 
+  /**
+   * 效果页底部的「档位缩略图」（对标扫描全能王那排滤镜预览）。
+   *
+   * 主图已是当前档的 1200px 预览；其余档各出一张 480px 小图，出一张显示一张。
+   * 几何改了（旋正/四角）出图尺寸或转角就变 → 签名变 → 自动重出。
+   */
+  useEffect(() => {
+    if (stage !== 'review' || !current?.capture || !current.render) return;
+    if (current.status !== 'ready') return;
+    const capture = current.capture;
+    const render = current.render;
+    const sig = `${render.rotation}-${render.result.width}x${render.result.height}`;
+    const todo = SCAN_MODES.filter((m) => m.key !== current.mode);
+    void (async () => {
+      for (const m of todo) {
+        const key = `${render.uuid}:${m.key}:${sig}`;
+        if (modeThumbsRef.current[key] || modeThumbsBusy.current.has(key)) continue;
+        modeThumbsBusy.current.add(key);
+        try {
+          const file = modeThumbFile(docUuid.current, render.uuid, m.key);
+          await processPage({
+            path: capture.rawPath,
+            outPath: nativePath(file.uri),
+            thumbPath: nativePath(file.uri),
+            previewPath: nativePath(file.uri),
+            quad: render.quad,
+            mode: m.key,
+            outputMaxSide: 480,
+            jpegQuality: 70,
+            rotation: render.rotation,
+          });
+          modeThumbsRef.current[key] = `${fileUri(file.uri)}?v=${sig}`;
+          setModeThumbs({ ...modeThumbsRef.current });
+        } catch {
+          // 缩略图只是预览：失败就让它空着，主流程不受影响
+        } finally {
+          modeThumbsBusy.current.delete(key);
+        }
+      }
+    })();
+  }, [stage, current]);
+
   const requeue = useCallback(
     (id: string, next: Partial<SessionPage>) => {
       const before = pagesRef.current.find((p) => p.id === id)?.token ?? 0;
@@ -284,7 +348,13 @@ export default function ScanScreen({
     (quad: QuadPoint[]) => {
       if (!current) return;
       setStage('review');
-      requeue(current.id, { quad, mode: current.mode });
+      // 角没动（自动检出就够了）→ 不重跑，省掉一次 1~2 秒的重渲染
+      const prev = current.quad ?? current.capture?.analyze.quad ?? null;
+      const same =
+        !!prev &&
+        prev.length === 4 &&
+        quad.every((p, i) => Math.abs(p.x - prev[i].x) < 0.003 && Math.abs(p.y - prev[i].y) < 0.003);
+      if (!same) requeue(current.id, { quad, mode: current.mode });
     },
     [current, requeue],
   );
@@ -346,7 +416,7 @@ export default function ScanScreen({
     });
   }, []);
 
-  const enqueuePath = useCallback((sourcePath: string) => {
+  const enqueuePath = useCallback((sourcePath: string, autoConfirm = false) => {
     setPages((prev) => {
       const next = [
         ...prev,
@@ -358,6 +428,7 @@ export default function ScanScreen({
           quad: null,
           rotation: 0,
           token: 0,
+          autoConfirm,
         },
       ];
       setIndex(next.length - 1);
@@ -409,7 +480,7 @@ export default function ScanScreen({
       if (filePath) {
         Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
         // 关键改动：立刻留在取景器，这一页交给队列去处理（audit-41）
-        enqueuePath(filePath);
+        enqueuePath(filePath, true);
       }
     } finally {
       // 走查 audit-1：这条路径以前没有 finally，一次拍照失败就把 busy 永久留在 true，
@@ -432,7 +503,9 @@ export default function ScanScreen({
     });
     if (result.canceled || result.assets.length === 0) return;
     // 相册图和相机图走同一条队列：一次投 9 张是排队，不是一个一个卡住界面
-    result.assets.forEach((asset) => enqueuePath(asset.uri));
+    // 只选了一张 → 和拍照一样自动进裁剪确认；批量导入交给队列，不抢界面
+    const auto = result.assets.length === 1;
+    result.assets.forEach((asset) => enqueuePath(asset.uri, auto));
   }, [enqueuePath]);
 
   const discardAll = useCallback(() => {
@@ -770,13 +843,7 @@ export default function ScanScreen({
 
             {showAdjust ? (
               <View style={styles.adjustPanel}>
-                <Text style={styles.adjustLabel}>档位（随时能换，原图一直在）</Text>
-                <FilterChips
-                  value={currentMode}
-                  onChange={changeMode}
-                  disabled={!current || current.status === 'working'}
-                  suggested={current?.capture?.suggestion.mode ?? null}
-                />
+                <Text style={styles.adjustLabel}>档位（下方那排缩略图直接点，原图一直在）</Text>
                 <Text style={styles.modeHint}>{findMode(currentMode).hint}</Text>
                 <Pressable style={styles.textButton} onPress={applyModeToAll} disabled={!current}>
                   <Text style={styles.textButtonText}>整份都用这一档（{pages.length} 页）</Text>
@@ -796,7 +863,10 @@ export default function ScanScreen({
                   <Pressable
                     style={[styles.outlineButton, styles.outlineGrow]}
                     disabled={!current}
-                    onPress={() => setStage('crop')}
+                    onPress={() => {
+                      cropEntryRef.current = 'review';
+                      setStage('crop');
+                    }}
                     accessibilityRole="button"
                   >
                     <Text style={styles.outlineButtonText}>调整四角</Text>
@@ -853,6 +923,48 @@ export default function ScanScreen({
           </View>
         </ScrollView>
 
+        {/* 档位滤镜条（对标扫描全能王）：每档一张当前页的预览小图，点一下换档 */}
+        {current?.render ? (
+          <View style={styles.modeStripWrap}>
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerStyle={styles.modeStrip}
+            >
+              {SCAN_MODES.map((m) => {
+                const selected = m.key === currentMode;
+                const render = current.render!;
+                const sig = `${render.rotation}-${render.result.width}x${render.result.height}`;
+                const uri = selected
+                  ? `${fileUri(
+                      displayPathFor(render.result.outPath, render.result.previewPath),
+                    )}?v=${current.mode}-${current.rotation}-${render.result.width}x${render.result.height}`
+                  : modeThumbs[`${render.uuid}:${m.key}:${sig}`];
+                return (
+                  <Pressable
+                    key={m.key}
+                    style={styles.modeItem}
+                    onPress={() => changeMode(m.key)}
+                    disabled={!current || current.status === 'working' || selected}
+                    accessibilityRole="button"
+                    accessibilityLabel={`换成${m.label}档`}
+                    accessibilityState={{ selected }}
+                  >
+                    <View style={[styles.modeThumbBox, selected && styles.modeThumbBoxOn]}>
+                      {uri ? (
+                        <Image source={{ uri }} style={styles.modeThumb} resizeMode="cover" />
+                      ) : (
+                        <ActivityIndicator size="small" color={COLORS.textTertiary} />
+                      )}
+                    </View>
+                    <Text style={[styles.modeItemLabel, selected && styles.modeItemLabelOn]}>{m.label}</Text>
+                  </Pressable>
+                );
+              })}
+            </ScrollView>
+          </View>
+        ) : null}
+
         {/* 主操作钉在底部：展开「调整」或系统字体放大时也不会被顶出屏幕外（audit-39） */}
         <View style={styles.actionsDock}>
           <View style={styles.actions}>
@@ -880,7 +992,7 @@ export default function ScanScreen({
             imageHeight={current.capture.height}
             initialQuad={currentQuad}
             onConfirm={confirmQuad}
-            onCancel={() => setStage('review')}
+            onCancel={() => setStage(cropEntryRef.current === 'capture' ? 'camera' : 'review')}
             onReset={() => patch(current.id, { quad: current.capture?.analyze.quad ?? null })}
           />
         ) : null}
@@ -1042,6 +1154,30 @@ function PageStrip({
 }
 
 const styles = StyleSheet.create({
+  // 效果页底部的档位缩略图条
+  modeStripWrap: {
+    borderTopWidth: 1,
+    borderTopColor: COLORS.border,
+    backgroundColor: COLORS.surface,
+    paddingVertical: SPACING.xs,
+  },
+  modeStrip: { paddingHorizontal: SPACING.md, gap: SPACING.md },
+  modeItem: { alignItems: 'center', gap: 3 },
+  modeThumbBox: {
+    width: 48,
+    height: 62,
+    borderRadius: RADIUS.sm,
+    backgroundColor: COLORS.bgAlt,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    alignItems: 'center',
+    justifyContent: 'center',
+    overflow: 'hidden',
+  },
+  modeThumbBoxOn: { borderColor: COLORS.accent },
+  modeThumb: { width: '100%', height: '100%' },
+  modeItemLabel: { fontSize: FONT_SIZE.xs, color: COLORS.textSecondary },
+  modeItemLabelOn: { color: COLORS.accentDark, fontWeight: '700' },
   container: { flex: 1, backgroundColor: COLORS.background },
   page: { flex: 1 },
   pageHidden: { display: 'none' },

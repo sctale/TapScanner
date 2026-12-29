@@ -58,6 +58,14 @@ export function previewFile(docUuid: string, pageUuid: string): File {
 }
 
 /**
+ * 档位缩略图（效果页底部那排滤镜预览）：每档一张 ~480px 小图。
+ * 放在同一个文档目录里，跟着文档一起删；按页 uuid + 档位命名。
+ */
+export function modeThumbFile(docUuid: string, pageUuid: string, mode: string): File {
+  return new File(documentDir(docUuid), `modethumb_${pageUuid}_${mode}.jpg`);
+}
+
+/**
  * 从成品路径推出同页的预览路径（page_xxx.jpg → preview_xxx.jpg）。
  *
  * 为什么不加数据库列：这两个文件永远同目录、同 uuid、同后缀，是纯函数关系；
