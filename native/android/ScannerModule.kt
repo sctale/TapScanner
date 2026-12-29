@@ -247,6 +247,16 @@ class ScannerModule(reactContext: ReactApplicationContext) :
         }
         val dewarpMs = System.currentTimeMillis() - dewarpStarted
 
+        // 裁到纸边（v0.3.1）：检测为了不切字会把框略微外扩，四周会带一圈桌面；
+        // 用 PageSurface 量出的纸边把那圈背景裁掉 —— 扫描全能王的成品是贴着纸边的。
+        if (autoDetected && warped != null) {
+          val trimmed = DocPipeline.trimToPaper(warped)
+          if (trimmed != null) {
+            warped.release()
+            warped = trimmed
+          }
+        }
+
         val enhanceStarted = System.currentTimeMillis()
         enhanced = DocPipeline.enhance(warped!!, opts)
         warped?.release()

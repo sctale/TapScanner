@@ -100,6 +100,7 @@ SOURCES=(
   "$ROOT/tools/verify/QuadDetectVerify.kt"
   "$ROOT/tools/verify/PageSurfaceVerify.kt"
   "$ROOT/tools/verify/PhotoCheck.kt"
+  "$ROOT/tools/verify/EnhanceCheck.kt"
 )
 CP_COMPILE=("$OPENCV_JAR")
 SDK="${ANDROID_HOME:-${LOCALAPPDATA:-}/Android/Sdk}"
@@ -173,6 +174,10 @@ if [ -d "$PHOTOS_DIR" ]; then
     echo "== 真实照片复核 =="
     java "-Dfile.encoding=UTF-8" "-Dstdout.encoding=UTF-8" -cp "$CP_RUN" \
       com.tapscanner.verify.PhotoCheckKt "$(win "$PHOTOS_DIR")"
+    echo
+    echo "== 增强效果对账（和竞品效果图同一把尺子）=="
+    java "-Dfile.encoding=UTF-8" "-Dstdout.encoding=UTF-8" -cp "$CP_RUN" \
+      com.tapscanner.verify.EnhanceCheckKt "$(win "$PHOTOS_DIR")"
   fi
 fi
 

@@ -6,6 +6,7 @@ import org.opencv.core.Mat
 import org.opencv.core.MatOfInt
 import org.opencv.core.MatOfPoint2f
 import org.opencv.core.Point
+import org.opencv.core.Scalar
 import org.opencv.core.Size
 import org.opencv.imgcodecs.Imgcodecs
 import org.opencv.imgproc.Imgproc
@@ -45,13 +46,15 @@ object DocPipeline {
     val unsharpAmount: Double = 0.6,
     val unsharpSigma: Double = 1.2,
     /** 纸面目标白点 */
-    val whitePoint: Int = 250
+    val whitePoint: Int = 255
   )
 
   /** 模式 → 默认参数。界面上换档就是换这张表（不做滑杆，取舍理由见 AGENTS.md） */
   fun presetFor(mode: String?): Options = when (mode) {
+    // 「增强」= 去阴影 + 更强对比（v0.3.1）：原来 flatten=false，纸会留在 217 的中灰 ——
+    // 那是「照片」不是「扫描件」。竞品那档「增强」也是白底黑字，只是一样要摊平光照。
     MODE_ENHANCE -> Options(
-      mode = MODE_ENHANCE, flatten = false, denoise = false, claheClip = 2.5, unsharpAmount = 0.8
+      mode = MODE_ENHANCE, flatten = true, denoise = false, claheClip = 2.0, unsharpAmount = 0.8
     )
 
     MODE_GRAY -> Options(
@@ -145,6 +148,57 @@ object DocPipeline {
     return dst
   }
 
+  /**
+   * 裁到纸边（v0.3.1，对标扫描全能王：成品是贴着纸边的）。
+   *
+   * 四角检测为了不把纸边上的字切掉，会把框往外让一点 —— 代价是成品四周带一圈桌面/阴影。
+   * 这里用 PageSurface 量出的真实纸边，把那圈背景裁掉。
+   *
+   * 三步都是「只裁不扩」，所以不可能切进纸里：
+   *   1. 每条边取「纸离画面边最近的那一列/行」（min），不取中位数；
+   *   2. 每边最多裁 12% 边长 —— 超过就说明分割量错了，宁可不裁；
+   *   3. 裁完面积不能 < 原图 80%（同上，防误判）。
+   * 返回 null = 不需要裁（四边贴合 / 量不到）。
+   */
+  fun trimToPaper(rect: Mat): Mat? {
+    val b = PageSurface.measure(rect) ?: return null
+    val w = rect.cols()
+    val h = rect.rows()
+    if (w < 64 || h < 64 || b.width <= 0 || b.height <= 0) return null
+    val sx = w.toDouble() / b.width
+    val sy = h.toDouble() / b.height
+    val top = percentile(b.top, 0.0) * sy
+    val bottom = percentile(b.bottom, 0.0) * sy
+    val left = percentile(b.left, 0.0) * sx
+    val right = percentile(b.right, 0.0) * sx
+    val maxTrimX = w * 0.12
+    val maxTrimY = h * 0.12
+    if (left > maxTrimX || right > maxTrimX || top > maxTrimY || bottom > maxTrimY) return null
+    val x0 = Math.ceil(left).toInt() + 1
+    val y0 = Math.ceil(top).toInt() + 1
+    val x1 = w - Math.ceil(right).toInt() - 1
+    val y1 = h - Math.ceil(bottom).toInt() - 1
+    val cw = x1 - x0
+    val ch = y1 - y0
+    if (cw < 32 || ch < 32) return null
+    if (cw.toDouble() * ch < w.toDouble() * h * 0.8) return null
+    if (x0 <= 0 && y0 <= 0 && x1 >= w && y1 >= h) return null
+    val roi = org.opencv.core.Rect(
+      x0.coerceAtLeast(0), y0.coerceAtLeast(0),
+      cw.coerceAtMost(w - x0.coerceAtLeast(0)), ch.coerceAtMost(h - y0.coerceAtLeast(0))
+    )
+    if (roi.width < 32 || roi.height < 32) return null
+    return rect.submat(roi).clone()
+  }
+
+  /** 取分位数（数组元素已在 PageSurface 里按 0..limit 平滑过） */
+  private fun percentile(a: DoubleArray, q: Double): Double {
+    if (a.isEmpty()) return 0.0
+    val sorted = a.sortedArray()
+    val idx = ((sorted.size - 1) * q).toInt().coerceIn(0, sorted.size - 1)
+    return sorted[idx]
+  }
+
   /** 没有切边需求时（原图档）也走一次等比缩放，保证输出尺寸不超过 maxSide */
   fun clampSize(src: Mat, outputMaxSide: Int): Mat {
     val longest = max(src.cols(), src.rows()).toDouble()
@@ -190,6 +244,19 @@ object DocPipeline {
       whitePointStretch(l, stretched, opts.whitePoint)
       l.release()
       l = stretched
+
+      // 纸面提白 / 白平衡（v0.3.1）：纸在室内暖光下偏黄 —— 扫描全能王的成品是中性白
+      // （竞品效果图四角实测 [255,255,255]，我们之前是 [250,237,182]）。
+      // 用亮部（纸）的 a/b 均值估出整体色偏，整幅平移回中性：只平移不改对比，字迹和彩色内容不受伤。
+      val bright = Mat()
+      Core.compare(l, Scalar(210.0), bright, Core.CMP_GT)
+      if (Core.countNonZero(bright) > 0) {
+        val meanA = Core.mean(channels[1], bright).`val`[0]
+        val meanB = Core.mean(channels[2], bright).`val`[0]
+        Core.add(channels[1], Scalar(128.0 - meanA), channels[1])
+        Core.add(channels[2], Scalar(128.0 - meanB), channels[2])
+      }
+      bright.release()
 
       // 只换 L，a/b 原样合并 → 颜色不跑偏、纸面变白
       val merged = Mat()
